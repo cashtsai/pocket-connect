@@ -212,6 +212,10 @@ if [[ "$BUNDLE_BRIDGE" == "1" ]]; then
   #   · CLAUDE.md / AGENTS.md / docs/ / HANDOFF* —— 內部操作紅線、交接
   #     文件、內部主機與架構細節,不屬於發行物。
   #   · *.bak* / *.pre-* —— 手動備份檔(bridge.py.pre-sunset-* 之類)。
+  #
+  # 2026-12-15 補剪(v1.0.4):production repo 多了 secrets/(FCM
+  # service-account 私鑰;gitignored,但 rsync 不看 gitignore)→ 私鑰
+  # 守門中止打包。守門立功,但正解是 secrets/ 根本不進 payload。
   rsync -a --delete \
     --exclude ".git" --exclude ".git/" \
     --exclude "__pycache__" --exclude "*.pyc" \
@@ -219,6 +223,7 @@ if [[ "$BUNDLE_BRIDGE" == "1" ]]; then
     --exclude "venv" --exclude ".venv" \
     --exclude "*.log" --exclude "*.log.*" \
     --exclude ".env" --exclude "*.db" --exclude "*.sqlite*" \
+    --exclude "secrets" \
     --exclude "deploy/*.plist" \
     --exclude "CLAUDE.md" --exclude "AGENTS.md" \
     --exclude "docs" --exclude "HANDOFF*" \
