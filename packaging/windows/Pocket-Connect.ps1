@@ -25,8 +25,25 @@ function Assert-Distro {
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
         throw 'WSL2 is required. In Administrator PowerShell: wsl --install -d Ubuntu-24.04 . Restart if requested, create a normal Linux user, then rerun Install.cmd.'
     }
-    $names = @(& wsl.exe --list --quiet) -replace "`0", ''
-    if ($LASTEXITCODE -ne 0 -or -not ($names.Trim() -contains $Distro)) {
+    # `wsl --list --quiet` 一行一個 distro,而且是 UTF-16(字元間夾 NUL)。
+    #
+    # 原本是 `(@(...) -replace "`0",'').Trim()`。`@()` 會強制成陣列,**連只有
+    # 一個 distro 時也是 `Object[]`**(不會解包),所以那個 `.Trim()` 是對
+    # 集合呼叫方法 —— 而**方法的成員列舉是 PowerShell 7 才有的**。
+    # `Install.cmd` 跑的是 `powershell.exe` = Windows PowerShell 5.1,
+    # 在那裡必定丟「[System.Object[]] 未包含名為 'Trim' 的方法」並中止安裝。
+    # 也就是說這條路徑在真實安裝情境下**從來沒有成功過**,與裝了幾個 distro 無關。
+    #
+    # 為什麼沒被擋下來:`packaging/tests/test_windows.ps1` 跑在 pwsh 7 上,
+    # 而 7 的成員列舉剛好把這個錯誤蓋掉。測試會過,安裝照樣掛。
+    # (2026-12-22 由 Windows 使用者回報;在 pwsh 7.7.1 上實測確認 7 會放行。)
+    #
+    # 作法:逐行處理,不要對整個集合呼叫方法(5.1/7 皆可)。
+    $wslList = & wsl.exe --list --quiet
+    $wslListExit = $LASTEXITCODE          # 先存起來:後面的管線會蓋掉它
+    $names = @($wslList) | ForEach-Object { ($_ -replace "`0", '').Trim() } |
+        Where-Object { $_ }
+    if ($wslListExit -ne 0 -or -not ($names -contains $Distro)) {
         throw "Install and initialize $Distro first: wsl --install -d $Distro . Create a normal Linux user, then rerun. Existing distros are never replaced."
     }
     $kernel = (Invoke-Wsl -Command @('uname', '-r')) -join ''
