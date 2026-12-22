@@ -27,18 +27,22 @@ function Assert-Distro {
     }
     # `wsl --list --quiet` 一行一個 distro,而且是 UTF-16(字元間夾 NUL)。
     #
-    # 原本是 `(@(...) -replace "`0",'').Trim()`。`@()` 會強制成陣列,**連只有
-    # 一個 distro 時也是 `Object[]`**(不會解包),所以那個 `.Trim()` 是對
-    # 集合呼叫方法 —— 而**方法的成員列舉是 PowerShell 7 才有的**。
-    # `Install.cmd` 跑的是 `powershell.exe` = Windows PowerShell 5.1,
-    # 在那裡必定丟「[System.Object[]] 未包含名為 'Trim' 的方法」並中止安裝。
-    # 也就是說這條路徑在真實安裝情境下**從來沒有成功過**,與裝了幾個 distro 無關。
+    # 原本是 `(@(...) -replace "`0",'').Trim()`,在「**一個 distro 都沒裝**」時
+    # 會崩潰。原因是那種情況下 wsl **離開碼 0、標準輸出完全空白** → `@()` 產生
+    # 一個**空的** `Object[]`;對空集合呼叫方法沒有元素可列舉,PowerShell 只好
+    # 回報集合型別本身沒有該方法,丟出:
+    #     方法引動過程失敗,因為 [System.Object[]] 未包含名為 'Trim' 的方法。
     #
-    # 為什麼沒被擋下來:`packaging/tests/test_windows.ps1` 跑在 pwsh 7 上,
-    # 而 7 的成員列舉剛好把這個錯誤蓋掉。測試會過,安裝照樣掛。
-    # (2026-12-22 由 Windows 使用者回報;在 pwsh 7.7.1 上實測確認 7 會放行。)
+    # 而 `-or` 會短路:`$LASTEXITCODE -ne 0` 為 False 時才會去算 `.Trim()`,
+    # 所以**恰恰是 wsl 正常回報「沒有 distro」這個最該給提示的情境**,
+    # 使用者拿到的不是下面那句清楚的指引,而是一句看不懂的崩潰。
+    # (2026-12-22 Windows 使用者回報;在她機器上實測 `count=0`、離開碼 0。)
     #
-    # 作法:逐行處理,不要對整個集合呼叫方法(5.1/7 皆可)。
+    # 注意:這與 PowerShell 版本或 distro 數量都**無關** —— 非空集合在 5.1/7
+    # 上的行為差異是另一回事,本案的觸發條件單純就是「空清單」。
+    #
+    # 作法:逐行處理,不要對整個集合呼叫方法。空清單時 `$names` 為空,
+    # `-contains` 回 False,使用者就會看到下面那句該看到的話。
     $wslList = & wsl.exe --list --quiet
     $wslListExit = $LASTEXITCODE          # 先存起來:後面的管線會蓋掉它
     $names = @($wslList) | ForEach-Object { ($_ -replace "`0", '').Trim() } |

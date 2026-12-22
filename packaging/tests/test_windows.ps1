@@ -17,14 +17,12 @@ function script:New-WslListLine([string]$name) {
 
 # 給兩個 distro,因為真實機器常常不只一個(Docker Desktop 自帶 `docker-desktop`)。
 #
-# ⚠️ 但要知道這**不是** 2026-12-22 那次安裝失敗的成因,別被誤導:真正的原因是
-# `Assert-Distro` 當時對集合呼叫 `.Trim()`,而方法的成員列舉是 PowerShell 7
-# 才有的能力。`Install.cmd` 跑的是 `powershell.exe`(Windows PowerShell 5.1),
-# 在那裡必炸 —— 與 distro 數量無關,**那條路徑從來沒有成功過**。
-#
-# 這支測試跑在 pwsh 7 上時**抓不到那一類錯誤**(7 會自動列舉、悄悄放行)。
-# 要真正守住,CI 必須在 Windows 上用 `powershell.exe` 跑一次這支測試;
-# 只跑 pwsh 7 等於沒測到安裝程式真正會遇到的直譯器。
+# ⚠️ 但這**不是** 2026-12-22 那次安裝失敗的成因,別被誤導。真正的觸發條件是
+# 「**一個 distro 都沒裝**」:wsl 離開碼 0、標準輸出全空 → `@()` 得到一個
+# **空的** `Object[]`,對空集合呼叫 `.Trim()` 沒有元素可列舉,PowerShell 只好
+# 回報集合型別本身沒有該方法而丟錯。與 **PowerShell 版本無關、與 distro 數量
+# 也無關**(使用者是在 pwsh 7 上重現的,實測 `count=0`)。
+# 真正守住它的是本檔最下面那個「空清單」案例,不是這裡。
 $script:DistroList = @(
     (New-WslListLine 'Ubuntu-24.04'),
     (New-WslListLine 'docker-desktop')
@@ -47,7 +45,7 @@ function wsl.exe {
     }
     throw "Unexpected command in test: $args"
 }
-Assert-Distro            # 多個 distro(這一行就是迴歸測試:修之前會在 .Trim() 炸掉)
+Assert-Distro            # 多個 distro:逐行 Trim 之後仍要認得出目標 distro
 
 # 只有一個 distro —— PowerShell 解包成純量字串的那條路徑,別為了修陣列而弄壞它。
 $script:DistroList = @((New-WslListLine 'Ubuntu-24.04'))
@@ -61,6 +59,18 @@ $script:DistroList = @(
 $failed = $false
 try { Assert-Distro } catch { $failed = $true }
 if (-not $failed) { throw 'Preflight accepted a machine without the requested distro' }
+
+# **一個 distro 都沒裝**(wsl 本身正常、離開碼 0、標準輸出全空)。
+# 這就是 2026-12-22 使用者實際踩到的那一格:修之前 `.Trim()` 會對空集合丟
+# 「[System.Object[]] 未包含名為 'Trim' 的方法」,把下面那句「請先裝 distro」
+# 的指引整個吃掉。這裡要求的是**乾淨地拒絕**,而不是崩潰。
+$script:DistroList = @()
+$failed = $false
+$err = $null
+try { Assert-Distro } catch { $failed = $true; $err = "$_" }
+if (-not $failed) { throw 'Preflight accepted a machine with no WSL distro installed' }
+if ($err -match 'Trim') { throw "Empty distro list still crashes on member enumeration: $err" }
+
 $script:DistroList = @(
     (New-WslListLine 'Ubuntu-24.04'),
     (New-WslListLine 'docker-desktop')
@@ -72,5 +82,5 @@ foreach ($mode in @('wsl1', 'root', 'no-systemd')) {
     try { Assert-Distro } catch { $failed = $true }
     if (-not $failed) { throw "Preflight accepted invalid state: $mode" }
 }
-Write-Host 'PASS: PowerShell parse, WSL2 preflight (multi-distro + single + missing), WSL1/root/no-systemd rejection. No actual WSL installation performed.'
+Write-Host 'PASS: PowerShell parse, WSL2 preflight (multi-distro + single + missing + empty list), WSL1/root/no-systemd rejection. No actual WSL installation performed.'
 $global:LASTEXITCODE = 0
