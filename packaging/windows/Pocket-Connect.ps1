@@ -25,8 +25,29 @@ function Assert-Distro {
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
         throw 'WSL2 is required. In Administrator PowerShell: wsl --install -d Ubuntu-24.04 . Restart if requested, create a normal Linux user, then rerun Install.cmd.'
     }
-    $names = @(& wsl.exe --list --quiet) -replace "`0", ''
-    if ($LASTEXITCODE -ne 0 -or -not ($names.Trim() -contains $Distro)) {
+    # `wsl --list --quiet` 一行一個 distro,而且是 UTF-16(字元間夾 NUL)。
+    #
+    # 原本是 `(@(...) -replace "`0",'').Trim()`,在「**一個 distro 都沒裝**」時
+    # 會崩潰。原因是那種情況下 wsl **離開碼 0、標準輸出完全空白** → `@()` 產生
+    # 一個**空的** `Object[]`;對空集合呼叫方法沒有元素可列舉,PowerShell 只好
+    # 回報集合型別本身沒有該方法,丟出:
+    #     方法引動過程失敗,因為 [System.Object[]] 未包含名為 'Trim' 的方法。
+    #
+    # 而 `-or` 會短路:`$LASTEXITCODE -ne 0` 為 False 時才會去算 `.Trim()`,
+    # 所以**恰恰是 wsl 正常回報「沒有 distro」這個最該給提示的情境**,
+    # 使用者拿到的不是下面那句清楚的指引,而是一句看不懂的崩潰。
+    # (2026-12-22 Windows 使用者回報;在她機器上實測 `count=0`、離開碼 0。)
+    #
+    # 注意:這與 PowerShell 版本或 distro 數量都**無關** —— 非空集合在 5.1/7
+    # 上的行為差異是另一回事,本案的觸發條件單純就是「空清單」。
+    #
+    # 作法:逐行處理,不要對整個集合呼叫方法。空清單時 `$names` 為空,
+    # `-contains` 回 False,使用者就會看到下面那句該看到的話。
+    $wslList = & wsl.exe --list --quiet
+    $wslListExit = $LASTEXITCODE          # 先存起來:後面的管線會蓋掉它
+    $names = @($wslList) | ForEach-Object { ($_ -replace "`0", '').Trim() } |
+        Where-Object { $_ }
+    if ($wslListExit -ne 0 -or -not ($names -contains $Distro)) {
         throw "Install and initialize $Distro first: wsl --install -d $Distro . Create a normal Linux user, then rerun. Existing distros are never replaced."
     }
     $kernel = (Invoke-Wsl -Command @('uname', '-r')) -join ''
