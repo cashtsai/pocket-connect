@@ -25,9 +25,28 @@ struct Config {
     /// 網址」的過渡期 —— 絕不可以出現在配對 QR 裡。
     /// 見 `PairingCodeController.refresh()` 的守門。
     static let sharedFallbackHost = "connect.pocketone.app"
-    // Fixed Apple web-auth broker. Unlike connectURL/tunnel discovery, Apple's
-    // registered return URL cannot change per user or per launch.
-    var webAuthURL = "https://connect.pocketone.app"
+    /// Fixed Apple web-auth broker. Unlike connectURL/tunnel discovery, Apple's
+    /// registered return URL cannot change per user or per launch.
+    ///
+    /// **這裡刻意不是 `sharedFallbackHost`。** 2026-12-26 以前它跟 connectURL
+    /// 同值,也就是說**每個使用者的桌面端登入都要經過維護者那台 Mac**
+    /// (connect.pocketone.app → cloudflared → 他家裡的 bridge:8081)。
+    /// 那台一關機、一斷網、一換 IP,全體新使用者就登不進來 —— 而且症狀是
+    /// 「登入轉圈圈」,看不出跟別人的個人電腦有關。
+    ///
+    /// broker 已搬到 id 中心(`pocket_id/apple_web.py`,2026-12-26 上線並驗過
+    /// 完整授權網址:client_id=com.pocketagent.web、redirect_uri 指向
+    /// id.pocketone.app)。**不要為了「統一網域」把它改回 connectURL。**
+    ///
+    /// ⚠️ 這條不變量**沒有測試守著**,只有這段註解。原因:`Config` 住在
+    /// executableTarget `PocketConnect`,而 `Package.swift` 裡唯一的 testTarget
+    /// 只依賴 `PocketConnectKit` —— 測試碼讀不到這個型別。隔壁
+    /// `SharedFallbackHostTests` 之所以是「刻意重寫一次常數」而不是 import,
+    /// 就是同一個限制。改這一行的人請自己想一次上面那段。
+    ///
+    /// 路徑沿用 `/app/v1/...`:id 中心那邊收了相容別名(pocket-id PR #15),
+    /// 所以這次只換網域、不動 `Bridge.swift` 裡的路徑。
+    var webAuthURL = "https://id.pocketone.app"
     // Where users download the iOS app (App Store).
     var downloadURL = "https://apps.apple.com/app/id6787644476"
     // UserDefaults flag marking first-run onboarding as complete.
