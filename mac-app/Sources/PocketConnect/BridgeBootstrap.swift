@@ -34,10 +34,16 @@ final class BridgeBootstrap {
     private(set) var isInstalling = false
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        // 先用「不帶執行環境」的佈局算出 runtime 路徑,再把它餵回去 ——
+        // preparedPythonPath 是從 installRoot 推導出來的,而 installRoot 可能被
+        // 環境變數改掉(測試與 POCKET_ENV_DOCTOR 都會改),所以不能寫死路徑。
+        let base = BridgeInstallLayout.resolve(home: NSHomeDirectory(), environment: environment)
         self.layout = BridgeInstallLayout.resolve(
             home: NSHomeDirectory(),
             environment: environment,
-            bundledBridgePath: Self.bundledBridgePath())
+            bundledBridgePath: Self.bundledBridgePath(),
+            bundledPythonPath: Self.bundledPythonPath(),
+            preparedPythonPath: Self.preparedPythonPath(layout: base))
     }
 
     /// `Pocket.app/Contents/Resources/bridge` —— 打包時用 `BUNDLE_BRIDGE=1` 才會有。
@@ -48,6 +54,98 @@ final class BridgeBootstrap {
         guard FileManager.default.fileExists(atPath: resources.path, isDirectory: &isDir), isDir.boolValue
         else { return nil }
         return resources.path
+    }
+
+    /// 這台機器的架構要用內附執行環境的哪一棵樹。
+    ///
+    /// 兩個架構各放一棵完整的樹(見 packaging/fetch_python_runtime.sh 的說明:
+    /// python-build-standalone 不出 universal2,逐檔 lipo 合併太脆弱)。
+    /// 這裡只是挑對的那一棵。
+    static var runtimeArchSlug: String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "x86_64"
+        #endif
+    }
+
+    /// `Pocket.app/Contents/Resources/python/<arch>/bin/python3` —— 打包時用
+    /// `BUNDLE_PYTHON=1` 才會有。
+    static func bundledPythonPath() -> String? {
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        let path = resources
+            .appendingPathComponent("python")
+            .appendingPathComponent(runtimeArchSlug)
+            .appendingPathComponent("bin/python3").path
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    /// 已經複製到 Application Support 的那一份(存在且能跑才算數)。
+    static func preparedPythonPath(layout: BridgeInstallLayout) -> String? {
+        let path = layout.preparedPythonPath
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    /// 把內附的 Python 執行環境複製到 Application Support,回傳直譯器路徑。
+    ///
+    /// ## 為什麼要複製,不直接跑 bundle 裡那一份
+    ///
+    /// 背景服務的 launchd plist 會把直譯器路徑**寫死**。如果那個路徑指進
+    /// `/Applications/Pocket.app`,那麼使用者只要把 app 搬家、改名、或丟進
+    /// 垃圾桶,背景的 bridge 就跟著死 —— 而且是無聲地死,他只會發現手機突然
+    /// 連不上。服務要活得比 app bundle 久。
+    ///
+    /// ## 版本戳
+    ///
+    /// app 更新後內附的可能是新版 Python。戳記對不上就整個重新複製;
+    /// 相同就直接用現成的(複製 ~80MB 要幾秒,不該每次啟動都做)。
+    func prepareBundledPythonRuntime(log: ((String) -> Void)? = nil) -> String? {
+        guard let bundled = Self.bundledPythonPath() else { return nil }
+        // <...>/python/<arch>/bin/python3 → <...>/python/<arch>
+        let treeURL = URL(fileURLWithPath: bundled)
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let stamp = Self.runtimeStamp(tree: treeURL.path)
+        let destRoot = layout.pythonRuntimeRoot
+
+        if let existing = (try? String(contentsOfFile: layout.pythonRuntimeStampPath, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           existing == stamp,
+           fm.isExecutableFile(atPath: layout.preparedPythonPath) {
+            return layout.preparedPythonPath
+        }
+
+        log?(L10n.t("▸ 準備內附的 Python 執行環境"))
+        do {
+            // 半套的複製比沒複製更糟 —— 先寫到暫存目錄,成功了才原子換上去。
+            let staging = destRoot + ".staging"
+            try? fm.removeItem(atPath: staging)
+            try fm.createDirectory(atPath: (destRoot as NSString).deletingLastPathComponent,
+                                   withIntermediateDirectories: true)
+            try fm.copyItem(atPath: treeURL.path, toPath: staging)
+            try stamp.write(toFile: staging + "/RUNTIME_VERSION.txt", atomically: true, encoding: .utf8)
+            try? fm.removeItem(atPath: destRoot)
+            try fm.moveItem(atPath: staging, toPath: destRoot)
+        } catch {
+            log?(L10n.t("✗ 內附 Python 複製失敗:\(error.localizedDescription)"))
+            return nil
+        }
+        guard fm.isExecutableFile(atPath: layout.preparedPythonPath) else {
+            log?(L10n.t("✗ 內附 Python 複製後找不到直譯器"))
+            return nil
+        }
+        return layout.preparedPythonPath
+    }
+
+    /// 戳記 = 架構 + app 版本 + 直譯器自己回報的版本。
+    /// 用直譯器自己回報的版本(而不是檔案 mtime)才對得起「換了 Python」這件事。
+    private static func runtimeStamp(tree: String) -> String {
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        var pyVersion = "unknown"
+        if let name = (try? FileManager.default.contentsOfDirectory(atPath: tree + "/lib"))?
+            .first(where: { $0.hasPrefix("python3") }) {
+            pyVersion = name
+        }
+        return "arch=\(runtimeArchSlug) app=\(appVersion) python=\(pyVersion)"
     }
 
     // MARK: - 探測
@@ -157,12 +255,24 @@ final class BridgeBootstrap {
 
             emit(L10n.t("▸ 開始安裝 bridge(來源:\(source.displayName))"))
 
+            // 內附的 Python 先就位 —— 這一步讓安裝腳本可以**完全跳過**建 venv
+            // 與 pip install,也就是乾淨的 Mac 不必先裝 Python、安裝當下也不必
+            // 連網抓套件。拿不到就回退成舊路徑(腳本自己找系統 Python),
+            // 不是硬錯誤:自己 build、或刻意不含 Python 的版本照樣要能裝。
+            let runtimePython = self.prepareBundledPythonRuntime { emit($0) }
+
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
             process.arguments = [script]
             process.currentDirectoryURL = URL(fileURLWithPath: source.path)
             var env = ProcessInfo.processInfo.environment
             layout.installerEnvironment.forEach { env[$0] = $1 }
+            if let runtimePython {
+                env["POCKET_BRIDGE_PYTHON"] = runtimePython
+                // 這一支已經把依賴預先裝好了,腳本不要再建 venv、不要再 pip install。
+                env["POCKET_BRIDGE_PREBUILT_PYTHON"] = "1"
+                emit(L10n.t("▸ 使用內附的 Python(不需要另外安裝)"))
+            }
             // 安裝腳本自己會依需要抓 provider;Pocket 這條路只要 bridge 本體,
             // AI 引擎(Claude Code / Codex)由使用者自己裝,清單上有明確項目。
             env["POCKET_PROVIDER"] = env["POCKET_PROVIDER"] ?? "none"

@@ -1,0 +1,4 @@
+# python-build-standalone 20261215 / CPython 3.13.18
+# 由 packaging/fetch_python_runtime.sh PYRT_RECORD_SHA=1 產生。
+d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8  cpython-3.13.18+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz
+f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0  cpython-3.13.18+20261215-x86_64-apple-darwin-install_only_stripped.tar.gz

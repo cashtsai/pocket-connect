@@ -329,7 +329,7 @@ public enum SetupWizardPlanner {
                             reach: ReachabilityReport,
                             allowsNoAgent: Bool = false) -> SetupWizardPlan {
         var rows: [SetupWizardRow] = []
-        rows.append(pythonRow(probe))
+        rows.append(pythonRow(probe, layout: layout))
         rows.append(bridgeRow(bridgeState, layout: layout))
         rows.append(reachRow(reach))
 
@@ -374,8 +374,16 @@ public enum SetupWizardPlanner {
 
     // MARK: ① Python
 
-    private static func pythonRow(_ probe: BridgeEnvironmentProbe) -> SetupWizardRow {
-        if probe.pythonPath != nil {
+    private static func pythonRow(_ probe: BridgeEnvironmentProbe,
+                                  layout: BridgeInstallLayout) -> SetupWizardRow {
+        if let path = probe.pythonPath {
+            // Pocket.app 從 1.0.6 起自己帶一份 Python。這時候這一列講「有了,版本
+            // 夠新」會讓人以為是自己哪時候裝過的 —— 要講清楚是 Pocket 帶的,
+            // 否則他之後想「清掉沒在用的 Python」就可能把 Pocket 的也清掉。
+            if isPocketOwnedPython(path, layout: layout) {
+                return SetupWizardRow(step: .python, status: .ok,
+                                      detail: L10n.t("Pocket 自己帶了,你不用另外安裝。"))
+            }
             return SetupWizardRow(step: .python, status: .ok, detail: L10n.t("有了,版本夠新。"))
         }
         // 這條 app 代勞不了(不能替使用者裝 Homebrew/Python)→ 給「說明」,
@@ -384,6 +392,14 @@ public enum SetupWizardPlanner {
             step: .python, status: .blocked,
             detail: L10n.t("這台 Mac 還沒有夠新的 Python(系統內建的那版太舊)。按「說明」照著裝一次,裝好按下面的「重新檢查」。"),
             helpURL: "https://www.python.org/downloads/macos/")
+    }
+
+    /// 這個直譯器是不是 Pocket 自己帶/自己展開的那一份。
+    /// 兩個來源:app bundle 裡的 `Contents/Resources/python/<arch>/`,以及
+    /// 第一次安裝時複製出去的 `…/PocketConnect/bridge/runtime/`。
+    static func isPocketOwnedPython(_ path: String, layout: BridgeInstallLayout) -> Bool {
+        if path.hasPrefix(layout.pythonRuntimeRoot + "/") { return true }
+        return path.contains("/Contents/Resources/python/")
     }
 
     // MARK: ② Bridge

@@ -309,6 +309,40 @@ VERSTAMP
   echo "  payload: $(du -sh "$APPDIR/Contents/Resources/bridge" | cut -f1)"
 fi
 
+# ── 內附 Python 執行環境(2026-12-27)──────────────────────────────────────
+#
+# 沒有這一段,一台乾淨的 Mac 是**走不完**的:bridge 要 Python 3.10+,而 macOS
+# 內建的 `/usr/bin/python3` 到 macOS 27.2.1 都還是 3.9.6。使用者看到的是
+# 「bridge error」,而真正要他做的是「請自己去裝 Python」——官網卻寫「下載、
+# 拖進應用程式、打開」。2026-12-27 有真實使用者卡在這裡。
+#
+# 守門的寫法刻意**比照 BUNDLE_BRIDGE**:預設關(煙霧測試不必每次抓 40MB),
+# 但 NOTARIZE=1 沒開就是硬錯誤。理由同上面那段 —— 本檔已經有三次
+# 「預設值安靜地少一個必要的東西」的事故(v0.3/v0.4/v0.9),不要有第四次。
+BUNDLE_PYTHON="${BUNDLE_PYTHON:-0}"
+if [[ "${NOTARIZE:-0}" == "1" && "$BUNDLE_PYTHON" != "1" && "${ALLOW_NO_PYTHON:-0}" != "1" ]]; then
+  echo "✗ NOTARIZE=1 但沒開 BUNDLE_PYTHON=1 —— 這會出一顆要使用者自己裝 Python 的正式版。" >&2
+  echo "  正式發行請用:NOTARIZE=1 BUNDLE_BRIDGE=1 BUNDLE_PYTHON=1 ./packaging/build_dmg.sh" >&2
+  echo "  (刻意不含 Python 才設 ALLOW_NO_PYTHON=1)" >&2
+  exit 1
+fi
+if [[ "$BUNDLE_PYTHON" == "1" ]]; then
+  echo "▸ 準備內附 Python 執行環境"
+  ./packaging/fetch_python_runtime.sh
+  # 驗過才放進 bundle —— 架構放錯只有 Intel 使用者會爆,而我們手上沒有 Intel Mac。
+  python3 packaging/verify_python_runtime.py build/pyruntime
+  mkdir -p "$APPDIR/Contents/Resources/python"
+  # -R 保留符號連結(bin/python3 → python3.13 之類),不要展開成重複的二進位。
+  cp -R build/pyruntime/arm64 "$APPDIR/Contents/Resources/python/arm64"
+  cp -R build/pyruntime/x86_64 "$APPDIR/Contents/Resources/python/x86_64"
+  # 簽名前最後一刀:bundle 裡不准有 __pycache__。
+  # 任何「跑一下看看」的動作(包含我們自己的驗證腳本)都會在樹裡寫出位元碼,
+  # 而那會讓已簽名的 bundle 變成 "a sealed resource is missing or invalid"。
+  # 2026-12-27 實際踩到一次 —— 驗證動作自己破壞了被驗證的東西。
+  find "$APPDIR/Contents/Resources/python" -type d -name "__pycache__" -prune -exec rm -rf {} + 2>/dev/null || true
+  echo "  python: $(du -sh "$APPDIR/Contents/Resources/python" | cut -f1)"
+fi
+
 # Sign so it launches locally. Restricted entitlements always come from the
 # matching provisioning profile; never add them to a distribution signature by
 # hand.
@@ -534,11 +568,23 @@ CODESIGN_OPTS=(--force --generate-entitlement-der)
 # 公證階段整包被退，而且是跑完整個建置之後才爆。掃描讓「之後再加一支 binary」
 # 不需要記得改這裡。
 # 只簽 Mach-O —— 公證在意的是執行檔，不是剛好有 +x 的文字檔。
+#
+# ⚠️ 2026-12-27:這裡原本是 `-maxdepth 1`,只掃 Resources/ 的第一層。
+#    內附 Python 執行環境之後那個假設就破了 —— 一棵 CPython 安裝樹裡有
+#    150 個 Mach-O(直譯器、libpython*.dylib、lib-dynload/*.so),全部在
+#    子目錄裡。漏簽的下場正是本段原註解警告過的那種:跑完整個建置、公證
+#    階段才整包被退。而且 `.so` 不帶執行位元,所以 `-perm -111` 也抓不到。
+#    改成遞迴 + 不看執行位元,一律靠 `file` 判斷是不是 Mach-O。
+#
+#    簽的順序也有意義:**巢狀的先簽、外層後簽**。所以這一段在主 app 的
+#    codesign 之前(本來就是),而且 find 的輸出用深度排序,先簽最裡面的。
+HELPER_SIGNED=0
 while IFS= read -r helper; do
   file -b "$helper" | grep -q 'Mach-O' || continue
-  echo "▸ codesign helper $(basename "$helper")"
   codesign "${CODESIGN_OPTS[@]}" --sign "$SIGN_IDENTITY" "$helper"
-done < <(find "$APPDIR/Contents/Resources" -maxdepth 1 -type f -perm -111 -print)
+  HELPER_SIGNED=$((HELPER_SIGNED + 1))
+done < <(find "$APPDIR/Contents/Resources" -type f ! -type l -print | awk '{print gsub(/\//,"/"), $0}' | sort -rn | cut -d' ' -f2-)
+echo "▸ codesign nested Mach-O: $HELPER_SIGNED 個"
 
 if [[ "$NOTARIZE" == "1" ]]; then
   echo "▸ codesign (identity: $SIGN_IDENTITY, hardened runtime)"

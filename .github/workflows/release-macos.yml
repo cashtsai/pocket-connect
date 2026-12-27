@@ -14,6 +14,9 @@
 #   1. bridge 用 deploy key checkout —— checkout 失敗 = 整個 job 失敗,
 #      不可能「安靜地建出沒 bridge 的包」。
 #   2. build_dmg.sh 本身就擋:NOTARIZE=1 而沒 BUNDLE_BRIDGE=1 直接報錯。
+#      2026-12-27 起 BUNDLE_PYTHON=1 也進同一道閘 —— 同型事故的第三次變形:
+#      v1.0.5 的包內容都對,但乾淨 Mac 上沒有 Python 3.10+(macOS 27 內建
+#      仍是 3.9.6),bridge 一樣起不來,使用者一樣看到「bridge error」。
 #   3. smoke_dmg.sh 用 app 自己的 POCKET_ENV_DOCTOR 行為探針驗「app 找得到
 #      內附 bridge」,空包在發佈前就死在這一步。
 # 需要的 secrets 清單與首次驗證流程見 docs/CI_RELEASE.md。
@@ -116,7 +119,7 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
-          NOTARIZE=1 BUNDLE_BRIDGE=1 \
+          NOTARIZE=1 BUNDLE_BRIDGE=1 BUNDLE_PYTHON=1 \
             BRIDGE_SOURCE="$GITHUB_WORKSPACE/bridge" \
             ./packaging/build_dmg.sh
 
