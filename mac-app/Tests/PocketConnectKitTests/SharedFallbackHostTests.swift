@@ -12,9 +12,15 @@ import XCTest
 /// 與 `DashboardWindow.startPairing()`，兩處都有註解交叉指回來。
 final class SharedFallbackHostTests: XCTestCase {
 
-    /// 與 `Config.sharedFallbackHost` 同值。刻意**重寫一次**而不是 import ——
-    /// 哪天有人改了那個常數，這條會紅，逼他回來想一次「QR 會不會又指向它」。
+    /// 正本搬進 Kit 了(工單 #98):`Config.sharedFallbackHost` 現在引用
+    /// `HostCandidates.sharedFallbackHost`,測試直接守正本,不再留影本。
+    /// 值本身仍釘死在這裡再寫一次 —— 哪天有人改了常數,這條會紅,
+    /// 逼他回來想一次「QR/候選清單會不會又指向它」。
     private let fallback = "connect.pocketone.app"
+
+    func testKitConstantIsTheCanonicalValue() {
+        XCTAssertEqual(HostCandidates.sharedFallbackHost, fallback)
+    }
 
     func testPayloadCarriesTheHostItWasGiven() {
         let p = pairingPayload(scheme: "https", host: "abc.trycloudflare.com", code: "123456")
@@ -42,6 +48,30 @@ final class SharedFallbackHostTests: XCTestCase {
                        "過路必須墊底，實際：\(out)")
         XCTAssertFalse(out.contains { $0.contains(fallback) },
                        "候選清單裡不該有共用後備網域：\(out)")
+    }
+
+    /// 共用後備網域不得進候選清單(工單 #98):它不是這台機器的位址,
+    /// 寫進去=手機拿自己的 token 去敲維護者的 bridge。
+    func testGatherDropsSharedFallbackTunnelURL() {
+        let out = HostCandidates.gather(bridgePort: 8081,
+                                        tunnelURL: "https://\(fallback)")
+        XCTAssertFalse(out.contains { $0.contains(fallback) },
+                       "後備網域被當成自己的位址收進候選：\(out)")
+        // 其他 tunnelURL 照常附加 —— 守門只擋後備,不能把正常過路一起殺掉。
+        let ok = HostCandidates.gather(bridgePort: 8081,
+                                       tunnelURL: "https://me.example.com")
+        XCTAssertEqual(ok.last, "https://me.example.com")
+    }
+
+    /// 比對的是 URL host,不是子字串 —— 路徑帶字樣或像 `fallback.evil.example`
+    /// 這種前綴網域都不該被誤判。
+    func testIsSharedFallbackMatchesHostNotSubstring() {
+        XCTAssertTrue(HostCandidates.isSharedFallback("https://\(fallback)"))
+        XCTAssertTrue(HostCandidates.isSharedFallback("https://\(fallback):443/x"))
+        XCTAssertFalse(HostCandidates.isSharedFallback("https://\(fallback).evil.example"))
+        XCTAssertFalse(HostCandidates.isSharedFallback("https://me.example.com/\(fallback)"))
+        XCTAssertFalse(HostCandidates.isSharedFallback(nil))
+        XCTAssertFalse(HostCandidates.isSharedFallback(""))
     }
 }
 

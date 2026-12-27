@@ -14,9 +14,26 @@ import Foundation
 // `pocket-pair.py:candidate_hosts()` 對齊 —— 同一份名單由兩支程式產生,排序
 // 不一致會讓「為什麼這支手機選了另一條路」變成查不出來的問題。
 public enum HostCandidates {
+    /// 所有安裝共用的後備網域(維護者的機器)。
+    ///
+    /// 它只該出現在「還沒有自己的網址」的過渡期 UI 裡,**絕不可以**被當成
+    /// 使用者自己的位址寫進任何候選清單、QR、或雲端註冊(工單 #98,2026-12-27
+    /// 機主拍板:prod 不綁個人裝置)。`Config.sharedFallbackHost` 引用這裡 ——
+    /// 這是唯一的正本,`SharedFallbackHostTests` 守著它。
+    public static let sharedFallbackHost = "connect.pocketone.app"
+
+    /// true = 這個 URL 指向共用後備網域(比對 URL host,不是整串子字串 ——
+    /// 免得誤殺像 `connect.pocketone.app.evil.example` 或路徑裡剛好帶字樣的網址)。
+    public static func isSharedFallback(_ urlString: String?) -> Bool {
+        guard let urlString, let host = URL(string: urlString)?.host else { return false }
+        return host == sharedFallbackHost
+    }
+
     /// - Parameters:
     ///   - bridgePort: local bridge port (candidates point straight at it).
     ///   - tunnelURL: public tunnel base URL from Config.connectURL, appended last.
+    ///     指向共用後備網域時**整個略過**:那不是這台機器的位址,寫進去會讓
+    ///     手機拿自己的 token 去敲別人的 bridge(與 QR 守門同一條不變量)。
     public static func gather(bridgePort: Int, tunnelURL: String?) -> [String] {
         var tailnet: [String] = []
         var lan: [String] = []
@@ -28,7 +45,9 @@ public enum HostCandidates {
             }
         }
         var out = lan + tailnet
-        if let tunnelURL, !tunnelURL.isEmpty { out.append(tunnelURL) }
+        if let tunnelURL, !tunnelURL.isEmpty, !isSharedFallback(tunnelURL) {
+            out.append(tunnelURL)
+        }
         return out
     }
 
