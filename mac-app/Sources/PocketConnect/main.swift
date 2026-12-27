@@ -144,6 +144,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
     /// 最近一次算出來的 QR 閘門。選單的「配對新裝置」也要吃這個,
     /// 不然使用者關掉引導視窗、從選單繞進去,就又能掃到一個沒引擎的空殼。
     private(set) var qrGate: QRGate = .waitingBridge
+    /// 使用者在「這台電腦還沒檢查完」的時候就按了 Apple 登入。
+    /// 不能默默吞掉(那就是 1.0.4「按了沒反應」的樣子),也不該用一個還沒算完的
+    /// 判決去擋他 —— 記下來,定論一到就替他把登入接著走完。
+    private var pendingSignIn = false
 
     // CloudKit discovery layer (M2a) — nil until setupCloudSync() runs.
     var cloudSync: CloudSyncController?
@@ -220,9 +224,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
                 guard let self else { return }
                 switch result {
                 case .success(let snapshot):
-                    self.qrGate = snapshot.hasUsableAgent
-                        ? .ready
-                        : (snapshot.isStillChecking ? .checkingAgents : .noUsableAgent)
+                    if snapshot.hasUsableAgent {
+                        self.qrGate = .ready
+                    } else if snapshot.isStillChecking {
+                        self.qrGate = .checkingAgents
+                    } else {
+                        // 按過「我只要檔案和終端機」就照樣放行(見 QRGate.readyWithoutAgent)。
+                        self.qrGate = self.setupWizard().allowsNoAgent
+                            ? .readyWithoutAgent : .noUsableAgent
+                    }
                 case .failure:
                     // 問不到就別改判決(避免網路抖一下就把能用的使用者關在外面)。
                     break
@@ -476,10 +486,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
         //
         // 現場重新問一次(不吃快取的舊判決):bridge 端自己有 60s 快取,成本很低。
         // 問不到時 fail-open —— 網路抖一下不該把本來能用的人關在門外。
+        //
+        // 2026-12-27:按過「我只要檔案和終端機」的人不再走這一關 —— 他已經明確
+        // 表示過不需要 AI 引擎,再把他推回清單就是在跟他吵架。
+        let optedOut = setupWizard().allowsNoAgent
         bridge.fetchAgentAuth { [weak self] result in
             guard let self else { return }
             if case .success(let snapshot) = result,
-               !snapshot.hasUsableAgent, !snapshot.isStillChecking {
+               !snapshot.hasUsableAgent, !snapshot.isStillChecking, !optedOut {
                 self.qrGate = .noUsableAgent
                 return self.presentOnboarding()
             }
@@ -531,6 +545,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
             guard let self, let c else { return }
             self.qrGate = allows ? .ready : .noUsableAgent
             self.rebuildMenu()
+            // 他剛剛在「還在檢查」的時候按了登入 —— 定論到了就照正常路徑把它走完,
+            // 不要把他丟回清單(他要的是登入,不是再看一次檢查表)。
+            if self.pendingSignIn {
+                self.pendingSignIn = false
+                self.onboardingDidTapSignIn(c)
+                return
+            }
             if allows { c.showWelcome() } else { c.showWizard(model: wizard) }
         }
         wizard.evaluateOnce()
@@ -570,12 +591,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
 
     // OnboardingDelegate — the delegate owns the actual auth + pairing calls.
     func onboardingDidTapSignIn(_ c: OnboardingWindowController) {
-        // 清單還沒過關就不要送出登入請求。舊版只擋 bridge(不然登入會打到一個不存在
-        // 的本機 bridge,使用者只看到看不懂的網路錯誤);現在整條鏈都擋,因為登入完
-        // 下一步就是 QR,而沒引擎的 QR 掃上去是空殼。
         let wizard = setupWizard()
-        if !wizard.plan.gate.allowsQR {
-            c.showSignInError("")
+
+        // ── ① 還在檢查這台電腦 ────────────────────────────────────────────
+        // 絕對不能什麼都不做就 return。先講一句話、把轉圈留著,定論一到就自己接著走。
+        guard wizard.hasVerdict else {
+            pendingSignIn = true
+            c.showSignInNotice(L10n.t("正在檢查這台 Mac 的連線,幾秒就好…"))
+            return
+        }
+
+        // ── ② 只有「bridge 還沒活」才真的擋登入 ───────────────────────────
+        // 登入請求本身是打到這台電腦的 bridge,bridge 沒活就只會拿到看不懂的網路
+        // 錯誤 —— 這一關留著是對的。
+        //
+        // ⚠️ 2026-12-27 事故修正:這裡原本的條件是 `!wizard.plan.gate.allowsQR`,
+        // 等於「沒裝好 Claude Code 或 Codex 就不准登入」。而且擋下來時送的是
+        // `c.showSignInError("")` —— 空字串會把錯誤列**清空**,畫面上什麼都沒變,
+        // 使用者看到的就是「按了 Apple 登入沒反應」。1.0.4 全體新使用者的災情就是
+        // 這一段。登入是身分,引擎是環境,兩件事不該綁在一起:引擎那一關由 ⑥ QR
+        // 自己擋(而且現在有「我只要檔案和終端機」的逃生口)。
+        if wizard.plan.gate == .waitingBridge {
+            c.showSignInError(wizard.plan.gate.message)
             c.showWizard(model: wizard)
             return
         }

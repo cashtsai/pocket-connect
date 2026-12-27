@@ -363,6 +363,18 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     func showSignInError(_ msg: String) {
         spinner.stopAnimation(nil)
         appleButton.isEnabled = true
+        errorLabel.textColor = PocketPalette.red
+        errorLabel.stringValue = msg
+    }
+
+    /// 不是錯誤,是「我在做事,等我一下」。按鈕維持停用、轉圈維持轉 ——
+    /// 這一顆是 1.0.4 缺的東西:當時按下登入後若被環境閘門擋下,送進來的是
+    /// `showSignInError("")`,空字串反而把字清掉,畫面上完全沒有變化。
+    /// 任何「我收到了」的回饋都比沉默好。
+    func showSignInNotice(_ msg: String) {
+        appleButton.isEnabled = false
+        spinner.startAnimation(nil)
+        errorLabel.textColor = PocketPalette.ink.withAlphaComponent(0.62)
         errorLabel.stringValue = msg
     }
 
