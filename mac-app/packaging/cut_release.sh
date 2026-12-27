@@ -91,7 +91,7 @@ cat <<EOT
 ▸ CI 壞掉時的本機後備(⚠️ 跟 CI **不要**同時跑 —— 兩邊都會上傳,就是當年
   v0.3/v0.4 的賽跑。先到 Actions 取消那個 run 再動手):
 
-    NOTARIZE=1 BUNDLE_BRIDGE=1 ./packaging/build_dmg.sh
+    NOTARIZE=1 BUNDLE_BRIDGE=1 BUNDLE_PYTHON=1 ./packaging/build_dmg.sh
     gh release create "v$new" "build/dist/Pocket-$new.dmg" \
         "build/dist/Pocket-$new.dmg.sha256" --title "v$new" --generate-notes
     ./packaging/verify_release.sh "v$new"
