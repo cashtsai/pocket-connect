@@ -122,7 +122,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge-source", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=REPO / "dist")
-    parser.add_argument("--version", default="1.0.2-preview.2")
+    # 版號跟 Mac 對齊(2026-12-27)。原本停在 1.0.2-preview.2,而 Mac 已經
+    # 1.0.6 —— 官網上同一個產品三個平台三個版號,使用者看不懂哪個才是「新的」。
+    # 仍保留 -preview:Windows 的 WSL2 路徑在 CI 上跑不完整,沒有實測過的東西
+    # 不能叫穩定版。
+    parser.add_argument("--version", default="1.0.6-preview.1")
     parser.add_argument("--no-deb", action="store_true")
     args = parser.parse_args()
     build(args.bridge_source.resolve(), args.output.resolve(), args.version, args.no_deb)

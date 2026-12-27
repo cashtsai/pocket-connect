@@ -31,7 +31,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: cashtsai/hermes-studio-bridge
-          ref: 54e089e653766dd847e23ff3f7b6ff4e79290f3f
+          # 2026-12-27:從 54e089e(2026-11-19)往前推到 bridge main 的
+          # 670974a。原本那顆已經落後 **341 個 commit**、五週多 —— Mac 端一路
+          # 出到 1.0.6,Ubuntu/Windows 使用者裝到的卻還是 11 月那份 bridge。
+          # 這個釘子本身是對的(建置要可重現),錯的是沒人去動它。
+          ref: 670974a0702051444fac88d967ab8afe966160bf
           ssh-key: ${{ secrets.BRIDGE_DEPLOY_KEY }}
           path: bridge-source
       - name: Sanitize and build packages
