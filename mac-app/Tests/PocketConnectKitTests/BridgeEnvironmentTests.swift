@@ -77,6 +77,65 @@ final class BridgeEnvironmentTests: XCTestCase {
         XCTAssertEqual(env["POCKET_BRIDGE_LABEL"], "com.example.t")
     }
 
+    /// 回歸:2026-12-27 之前,app 認得 POCKET_BRIDGE_PORT 但**沒有傳給安裝腳本**,
+    /// 腳本又把 8081 寫死進 plist —— 結果是 app 去探一個沒人聽的埠,而且
+    /// 整條流程 exit code 全綠。一個隔離測試因此真的去搶了 production 的 8081。
+    func testInstallerEnvironmentCarriesThePortSoAppAndServiceCannotDisagree() {
+        XCTAssertEqual(layout().installerEnvironment["POCKET_BRIDGE_PORT"], "8081")
+        let l = layout(["POCKET_BRIDGE_PORT": "9099"])
+        XCTAssertEqual(l.port, 9099)
+        XCTAssertEqual(l.installerEnvironment["POCKET_BRIDGE_PORT"], "9099")
+    }
+
+    // MARK: - 內附 Python
+
+    /// 內附/已展開的 Python 一定要排在 Homebrew 之前。
+    /// 消費者那台機器上 `/usr/bin/python3` 是 3.9.6(macOS 27 仍然是),
+    /// 沒有 Homebrew 就等於 bridge 永遠起不來 —— 這是「一鍵安裝」的全部重點。
+    func testBundledAndPreparedPythonComeBeforeSystemAndHomebrew() {
+        let l = BridgeInstallLayout.resolve(
+            home: home, environment: [:],
+            bundledPythonPath: "/Apps/Pocket.app/Contents/Resources/python/arm64/bin/python3",
+            preparedPythonPath: "\(home)/Library/Application Support/PocketConnect/bridge/runtime/bin/python3")
+        XCTAssertEqual(l.pythonCandidates, [
+            "\(home)/Library/Application Support/PocketConnect/bridge/runtime/bin/python3",
+            "/Apps/Pocket.app/Contents/Resources/python/arm64/bin/python3",
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            "\(home)/.local/bin/python3",
+            "/usr/bin/python3",
+        ])
+    }
+
+    /// runtime 必須落在 installRoot **旁邊**,不能在裡面 ——
+    /// 安裝腳本對 installRoot 跑 `rsync --delete`,放進去等於每次重裝都被清掉,
+    /// 而且是清掉之後才發現「咦 python 不見了」。
+    func testPythonRuntimeLivesBesideInstallRootNotInsideIt() {
+        let l = layout()
+        XCTAssertEqual(l.pythonRuntimeRoot,
+                       "\(home)/Library/Application Support/PocketConnect/bridge/runtime")
+        XCTAssertFalse(l.pythonRuntimeRoot.hasPrefix(l.installRoot + "/"))
+        XCTAssertEqual(l.preparedPythonPath, "\(l.pythonRuntimeRoot)/bin/python3")
+        XCTAssertEqual(l.pythonRuntimeStampPath, "\(l.pythonRuntimeRoot)/RUNTIME_VERSION.txt")
+    }
+
+    /// 覆寫 installRoot 時 runtime 要跟著搬,否則乾跑/測試會去寫真正的使用者目錄。
+    func testPythonRuntimeFollowsInstallRootOverride() {
+        let l = layout(["POCKET_BRIDGE_INSTALL_ROOT": "/tmp/prefix/bridge/current"])
+        XCTAssertEqual(l.pythonRuntimeRoot, "/tmp/prefix/bridge/runtime")
+    }
+
+    /// 明確指定 POCKET_BRIDGE_PYTHON_CANDIDATES 時,呼叫端說了算 ——
+    /// 內附的那份不可以硬塞回去(乾跑要能重現「這台完全沒有堪用 python」)。
+    func testExplicitCandidateOverrideWinsOverBundledPython() {
+        let l = BridgeInstallLayout.resolve(
+            home: home,
+            environment: ["POCKET_BRIDGE_PYTHON_CANDIDATES": "/nope/python3"],
+            bundledPythonPath: "/Apps/Pocket.app/Contents/Resources/python/arm64/bin/python3",
+            preparedPythonPath: "\(home)/x/bin/python3")
+        XCTAssertEqual(l.pythonCandidates, ["/nope/python3"])
+    }
+
     // MARK: - 決策:每一個分支
 
     /// 分支 ①:bridge 活著 + 讀得到金鑰 → 直接可以出配對 QR。

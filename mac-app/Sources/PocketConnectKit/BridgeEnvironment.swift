@@ -55,11 +55,20 @@ public struct BridgeInstallLayout: Equatable {
         self.bridgeSourceCandidates = bridgeSourceCandidates
     }
 
-    /// 由 home + 環境變數推導佈局。`bundledBridgePath` 是 app bundle 內附帶的
-    /// bridge payload(`Pocket.app/Contents/Resources/bridge`),沒有就傳 nil。
+    /// 由 home + 環境變數推導佈局。
+    /// - Parameters:
+    ///   - bundledBridgePath: app bundle 內附的 bridge payload
+    ///     (`Pocket.app/Contents/Resources/bridge`),沒有就傳 nil。
+    ///   - bundledPythonPath: app bundle 內附的 Python 直譯器
+    ///     (`Pocket.app/Contents/Resources/python/<arch>/bin/python3`)。
+    ///   - preparedPythonPath: 已經從 bundle 複製到 Application Support 的那一份。
+    ///     排在 bundle 之前,因為**服務要活得比 app bundle 久** —— 使用者把
+    ///     Pocket.app 搬家、更新、丟垃圾桶時,背景的 bridge 不該跟著死。
     public static func resolve(home: String,
                                environment: [String: String],
-                               bundledBridgePath: String? = nil) -> BridgeInstallLayout {
+                               bundledBridgePath: String? = nil,
+                               bundledPythonPath: String? = nil,
+                               preparedPythonPath: String? = nil) -> BridgeInstallLayout {
         func env(_ key: String) -> String? {
             guard let v = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !v.isEmpty else { return nil }
@@ -83,12 +92,23 @@ public struct BridgeInstallLayout: Equatable {
             // GUI app 的 PATH 沒有 shell profile,不能只信 PATH(同 AgentCLIProbe)。
             // /usr/bin/python3 是 macOS 內建的 Command Line Tools shim —— 沒裝 CLT
             // 時它存在但一跑就跳安裝對話框,所以排在真正的 python 之後。
-            pythonCandidates = [
+            //
+            // ⚠️ 2026-12-27:**內附的執行環境排第一**。在這之前第一順位是
+            // Homebrew,而 macOS 內建的 /usr/bin/python3 到 macOS 27.2.1 都還是
+            // 3.9.6(低於 bridge 要的 3.10)—— 也就是說一台沒裝過 Homebrew 或
+            // python.org Python 的乾淨 Mac,這份清單**一個都不合格**,bridge
+            // 永遠裝不起來,使用者只看得到「bridge error」。內附一份就把這個
+            // 前提整個拿掉。
+            var list: [String] = []
+            if let runtime = preparedPythonPath { list.append(runtime) }
+            if let bundled = bundledPythonPath { list.append(bundled) }
+            list += [
                 "/opt/homebrew/bin/python3",
                 "/usr/local/bin/python3",
                 "\(home)/.local/bin/python3",
                 "/usr/bin/python3",
             ]
+            pythonCandidates = list
         }
 
         let sourceCandidates: [String]
@@ -126,6 +146,20 @@ public struct BridgeInstallLayout: Equatable {
     /// 安裝記錄檔(M3 spec §2)。
     public var installLogPath: String { "\(logDirectory)/install.log" }
 
+    /// 內附 Python 執行環境複製出來之後住的地方。
+    ///
+    /// 放在 `installRoot` 旁邊(`bridge/runtime`)而不是裡面,因為 installRoot
+    /// 會被安裝腳本 rsync --delete 整個換掉 —— 執行環境擺在裡面會被洗掉。
+    public var pythonRuntimeRoot: String {
+        (installRoot as NSString).deletingLastPathComponent + "/runtime"
+    }
+
+    /// 複製出來那一份的直譯器路徑。
+    public var preparedPythonPath: String { "\(pythonRuntimeRoot)/bin/python3" }
+
+    /// 記錄複製出來的是哪一版 —— app 更新後版本對不上就重新複製一次。
+    public var pythonRuntimeStampPath: String { "\(pythonRuntimeRoot)/RUNTIME_VERSION.txt" }
+
     /// 傳給 `install-local-bridge.sh` 的環境變數,確保腳本裝到跟 app 算出來的
     /// 同一組路徑,而且**永遠不會**碰到 production 的 ai.studio.hermes-bridge。
     public var installerEnvironment: [String: String] {
@@ -133,6 +167,10 @@ public struct BridgeInstallLayout: Equatable {
             "POCKET_BRIDGE_INSTALL_ROOT": installRoot,
             "POCKET_BRIDGE_VENV": venvPath,
             "POCKET_BRIDGE_LABEL": label,
+            // 埠號一定要傳給安裝腳本。這裡的 layout 早就認 POCKET_BRIDGE_PORT,
+            // 但安裝腳本在 2026-12-27 之前是把 8081 寫死在 plist 裡的 ——
+            // 於是「app 探 A 埠、服務聽 B 埠」會無聲發生,而且 exit code 全綠。
+            "POCKET_BRIDGE_PORT": String(port),
         ]
     }
 }

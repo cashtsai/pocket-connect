@@ -47,6 +47,7 @@
 "Pocket 更新" = "Pocket update";
 "Pocket 會繼續在背景執行（配對、連線都照常）。\n\n之後要再顯示圖示，從「應用程式」或 Launchpad 重新開啟 Pocket 就會回來。" = "Pocket keeps running in the background (pairing and connections carry on as normal).\n\nTo bring the icon back, open Pocket again from Applications or Launchpad.";
 "Pocket 有新版本:%@" = "A new version of Pocket is available: %@";
+"Pocket 自己帶了,你不用另外安裝。" = "Pocket brings its own — nothing for you to install.";
 "Pocket 診斷報告 — %@" = "Pocket diagnostic report — %@";
 "Pocket 需要在這台 Mac 上跑一個小型服務(Bridge),手機才連得上。\n下面是這台機器的檢查結果。" = "Pocket needs a small service (Bridge) running on this Mac before your phone can connect.\nHere’s how this machine checks out.";
 "Pocket.app 內附的 bridge" = "Bridge bundled inside Pocket.app";
@@ -62,7 +63,9 @@
 "iCloud 帳號不可用(%@)" = "iCloud account unavailable (%@)";
 /* TODO translate */ "· 僅限你的 Tailscale 裝置" = "· 僅限你的 Tailscale 裝置";
 /* TODO translate */ "· 公開（任何人）" = "· 公開（任何人）";
+"▸ 使用內附的 Python(不需要另外安裝)" = "▸ Using the bundled Python (no separate install needed)";
 "▸ 啟動 %@" = "▸ Starting %@";
+"▸ 準備內附的 Python 執行環境" = "▸ Preparing the bundled Python runtime";
 "▸ 等待 bridge 回應 %@" = "▸ Waiting for bridge to respond %@";
 "▸ 開始安裝 bridge(來源:%@)" = "▸ Installing bridge (source: %@)";
 "○ 尚未登入" = "○ Not signed in";
@@ -72,6 +75,8 @@
 "● 連得到 · %.0fms" = "● Reachable · %.0fms";
 "⚠️ 這個網址每次重開桌面就會換,換了手機要重掃 QR。" = "⚠️ This address changes every time the desktop app restarts — and when it does, your phone has to scan a new QR code.";
 "✓ bridge 已就緒" = "✓ bridge ready";
+"✗ 內附 Python 複製失敗:%@" = "✗ Could not copy the bundled Python: %@";
+"✗ 內附 Python 複製後找不到直譯器" = "✗ Bundled Python copied, but the interpreter is missing";
 "✗ 啟動後仍沒有回應" = "✗ started but still not responding";
 "✗ 安裝完成但 bridge 沒有回應" = "✗ installed but bridge isn’t responding";
 "✗ 安裝腳本失敗(exit %@)" = "✗ install script failed (exit %@)";

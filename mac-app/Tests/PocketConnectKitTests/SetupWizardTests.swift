@@ -282,6 +282,45 @@ final class SetupWizardTests: XCTestCase {
         XCTAssertFalse(p.gate.allowsQR)
     }
 
+    // MARK: - ① Python 的三種講法
+
+    /// 使用者自己裝的 Homebrew/python.org → 照舊講「有了」。
+    func testPythonRowSaysFoundForUserInstalledInterpreter() {
+        let p = plan(bridgeState: .ready(.pocketLaunchAgent),
+                     agents: AgentAuthSnapshot(claude: agent(installed: true, loggedIn: true),
+                                               codex: agent(installed: false)))
+        XCTAssertEqual(p.rows[0].status, .ok)
+        XCTAssertEqual(p.rows[0].detail, "有了,版本夠新。")
+    }
+
+    /// 內附的那份 → 要講明是 Pocket 帶的。不然使用者日後「清掉沒在用的 Python」
+    /// 可能連 Pocket 靠的那份一起清掉,而且清完才會發現。
+    func testPythonRowCreditsPocketWhenRuntimeIsBundled() {
+        for path in ["/Applications/Pocket.app/Contents/Resources/python/arm64/bin/python3",
+                     "\(home)/Library/Application Support/PocketConnect/bridge/runtime/bin/python3"] {
+            let probe = BridgeEnvironmentProbe(pythonPath: path,
+                                               bridgeSource: .installed("\(home)/bridge"),
+                                               launchAgentInstalled: true,
+                                               tokenSource: .pocketLaunchAgent,
+                                               health: .ok)
+            let p = plan(bridgeState: .ready(.pocketLaunchAgent), probe: probe,
+                         agents: AgentAuthSnapshot(claude: agent(installed: true, loggedIn: true),
+                                                   codex: agent(installed: false)))
+            XCTAssertEqual(p.rows[0].status, .ok, path)
+            XCTAssertEqual(p.rows[0].detail, "Pocket 自己帶了,你不用另外安裝。", path)
+        }
+    }
+
+    /// 名字裡剛好有 python 的別人家路徑不能被誤認成 Pocket 帶的。
+    func testPocketOwnedPythonDoesNotMatchUnrelatedPaths() {
+        XCTAssertFalse(SetupWizardPlanner.isPocketOwnedPython("/opt/homebrew/bin/python3", layout: layout))
+        XCTAssertFalse(SetupWizardPlanner.isPocketOwnedPython(
+            "/Applications/Other.app/Contents/Resources/bin/python3", layout: layout))
+        // 前綴相同但不是子路徑(…/runtimeX/)不算。
+        XCTAssertFalse(SetupWizardPlanner.isPocketOwnedPython(
+            layout.pythonRuntimeRoot + "X/bin/python3", layout: layout))
+    }
+
     // MARK: - 六列齊全 + 每個紅燈都有動作
 
     func testAlwaysSixRowsInFixedOrder() {
