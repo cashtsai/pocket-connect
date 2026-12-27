@@ -65,6 +65,9 @@ private struct PocketSky: View {
 final class DashboardViewModel: ObservableObject {
     @Published var bridgeReachable = false
     @Published var bridgeLatencyMs: Double?
+    /// true = 公網網址還退在共用後備網域上(等於「沒有自己的公網位址」)。
+    /// 這時不探測、不顯示紅綠燈 —— 見 `refresh()` 的守門(工單 #98)。
+    @Published var publicURLUnset = false
     /// 只有「手動按刷新」才會亮 —— 定時刷新也走 refresh(),但不該讓狀態列每隔
     /// 一段時間自己閃一下轉圈。
     @Published var isRefreshing = false
@@ -122,15 +125,29 @@ final class DashboardViewModel: ObservableObject {
     func refresh() {
         guard let appDelegate else { return }
         cloudStatusText = appDelegate.cloudStatusText
-        connectHost = URL(string: appDelegate.effectiveConnectURL)?.host ?? appDelegate.effectiveConnectURL
         usingCustomURL = appDelegate.customConnectURL != nil
         tokenDetected = BridgeToken.read() != nil
-        appDelegate.supervisor.probeLatency(appDelegate.effectiveConnectURL) { [weak self] ok, ms in
-            self?.bridgeReachable = ok
-            self?.bridgeLatencyMs = ms
-            self?.lastCheckedAt = Date()
-            // 轉圈收在「量到結果」這一刻,不是按下去就收 —— 收太早等於在說謊。
-            self?.isRefreshing = false
+        let connectURL = appDelegate.effectiveConnectURL
+        // 公網網址退到共用後備(維護者的機器)時**不探測**:那台回 200 不代表
+        // 這台連得上,綠燈是假的(工單 #98)。顯示誠實狀態,host 也不掛出來 ——
+        // 它不是這個使用者的位址。
+        if HostCandidates.isSharedFallback(connectURL) {
+            publicURLUnset = true
+            connectHost = ""
+            bridgeReachable = false
+            bridgeLatencyMs = nil
+            lastCheckedAt = Date()
+            isRefreshing = false
+        } else {
+            publicURLUnset = false
+            connectHost = URL(string: connectURL)?.host ?? connectURL
+            appDelegate.supervisor.probeLatency(connectURL) { [weak self] ok, ms in
+                self?.bridgeReachable = ok
+                self?.bridgeLatencyMs = ms
+                self?.lastCheckedAt = Date()
+                // 轉圈收在「量到結果」這一刻,不是按下去就收 —— 收太早等於在說謊。
+                self?.isRefreshing = false
+            }
         }
         loadDevices()
         loadRelayStatus()
@@ -225,6 +242,11 @@ final class DashboardViewModel: ObservableObject {
         guard let appDelegate else { return }
         let target = customURLField.trimmingCharacters(in: .whitespacesAndNewlines)
         let url = target.isEmpty ? appDelegate.effectiveConnectURL : target
+        // 測到共用後備網域=在測維護者的機器,「連得到」是假話(工單 #98)。
+        if HostCandidates.isSharedFallback(url) {
+            testResult = L10n.t("未設定公網位址 —— 填你自己的固定網址再測")
+            return
+        }
         isTesting = true
         testResult = nil
         appDelegate.supervisor.probeLatency(url) { [weak self] ok, ms in
@@ -474,8 +496,13 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle(L10n.t("連線狀況"))
             HStack(spacing: 6) {
-                Circle().fill(model.bridgeReachable ? Brand.green : Brand.red).frame(width: 8, height: 8)
-                Text(model.bridgeReachable ? L10n.t("已連線") : L10n.t("未連線")).foregroundStyle(Brand.ink)
+                Circle()
+                    .fill(model.bridgeReachable ? Brand.green
+                          : (model.publicURLUnset ? Color.secondary : Brand.red))
+                    .frame(width: 8, height: 8)
+                Text(model.publicURLUnset ? L10n.t("未設定公網位址")
+                     : (model.bridgeReachable ? L10n.t("已連線") : L10n.t("未連線")))
+                    .foregroundStyle(Brand.ink)
                 if let ms = model.bridgeLatencyMs {
                     Text(String(format: "· %.0fms", ms))
                         .foregroundStyle(.secondary).monospacedDigit()

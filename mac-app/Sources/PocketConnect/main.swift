@@ -22,9 +22,11 @@ struct Config {
     /// 上面那個預設值的 host。
     ///
     /// 它是**所有安裝共用的後備網域**(維護者的主機),只該用在「還沒有自己的
-    /// 網址」的過渡期 —— 絕不可以出現在配對 QR 裡。
-    /// 見 `PairingCodeController.refresh()` 的守門。
-    static let sharedFallbackHost = "connect.pocketone.app"
+    /// 網址」的過渡期 —— 絕不可以出現在配對 QR、host 候選、雲端註冊裡。
+    /// 正本在 `HostCandidates.sharedFallbackHost`(Kit,測試守得到 ——
+    /// 工單 #98 把這顆常數從這裡搬過去,消滅「刻意重寫一次」的影本);
+    /// UI 層守門見 `PairingCodeController.refresh()`。
+    static let sharedFallbackHost = HostCandidates.sharedFallbackHost
     /// Fixed Apple web-auth broker. Unlike connectURL/tunnel discovery, Apple's
     /// registered return URL cannot change per user or per launch.
     ///
@@ -116,7 +118,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
     var autoTunnelURL: String?
     var effectiveConnectURL: String { customConnectURL ?? autoTunnelURL ?? cfg.connectURL }
     var localBridgeURL: String { "http://127.0.0.1:\(cfg.bridgePort)" }
-    lazy var bridge = BridgeClient(baseURL: localBridgeURL, pairingBaseURL: effectiveConnectURL)
+    /// 配對 API 的基底:配對是對**使用者自己的 bridge** 發的。公網網址退到
+    /// 共用後備(維護者的機器)時,改打本機 —— 不然 pair/new 會把配對 token
+    /// 送到別人的主機(工單 #98,與 QR 守門同一條不變量)。
+    var pairingBaseURL: String {
+        HostCandidates.isSharedFallback(effectiveConnectURL) ? localBridgeURL : effectiveConnectURL
+    }
+    lazy var bridge = BridgeClient(baseURL: localBridgeURL, pairingBaseURL: pairingBaseURL)
     lazy var webAuthBridge = BridgeClient(baseURL: cfg.webAuthURL)
     lazy var tunnelManager = TunnelManager(localPort: cfg.bridgePort,
                                            cloudflaredPath: TunnelManager.resolveCloudflaredPath())
@@ -366,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
 
     /// 連線網址變了（拿到臨時 tunnel、或使用者改自訂網址）→ 重建 client、更新畫面。
     func onConnectURLChanged() {
-        bridge = BridgeClient(baseURL: localBridgeURL, pairingBaseURL: effectiveConnectURL)
+        bridge = BridgeClient(baseURL: localBridgeURL, pairingBaseURL: pairingBaseURL)
         rebuildMenu()
         dashboardModel?.refresh()
         poll()
@@ -573,9 +581,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, OnboardingDelegate {
                 self?.bridge ?? BridgeClient(baseURL: "http://127.0.0.1:\(BridgeInstallLayout.defaultPort)")
             },
             // ③ 只准報「實測連得上」的公網網址 —— 連不上就老實說只能在同一個網路用。
+            //    共用後備網域也不准報:它「連得上」是因為那是**維護者的機器**在回,
+            //    不是這台(工單 #98)。
             verifiedTunnelURL: { [weak self] in
                 guard let self, self.reachable else { return nil }
-                return self.effectiveConnectURL
+                let url = self.effectiveConnectURL
+                return HostCandidates.isSharedFallback(url) ? nil : url
             },
             bridgePort: cfg.bridgePort)
         // 精靈每探一次,選單那一行就跟著更新(不然使用者在精靈裡裝好了 bridge,
