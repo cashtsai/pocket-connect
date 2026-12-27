@@ -50,7 +50,7 @@ PY_VERSION="3.13.18"
 #      (另外兩份是該腳本與 bridge 的 requirements.txt)。2026-10-10 已經因為
 #      兩份不同步出過事(漏了 httpx)。改這裡請一併確認另外兩份。
 #      verify_python_runtime.py 會 import 每一個,對不上就擋在發行前。
-PY_DEPS=(fastapi uvicorn 'httpx[http2]' PyJWT cryptography websockets python-multipart eval_type_backport qrcode)
+PY_DEPS=(fastapi uvicorn 'httpx[http2]' PyJWT cryptography websockets python-multipart eval_type_backport qrcode truststore)
 
 SHA_FILE="packaging/python-runtime.sha256"
 CACHE="build/pyrt-cache"

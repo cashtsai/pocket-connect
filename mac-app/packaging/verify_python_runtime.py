@@ -36,6 +36,9 @@ IMPORTS = {
     "python-multipart": "multipart",
     "eval_type_backport": "eval_type_backport",
     "qrcode": "qrcode",
+    # 票 #97:Apple 驗簽抓 JWKS 改走系統信任鏈 —— HTTPS 攔截環境(防毒/企業
+    # 代理)下 python.org/內附 Python 不讀鑰匙圈,少了它登入必死。
+    "truststore": "truststore",
 }
 # httpx[http2] 的重點就是 h2;少了它 extras 等於沒裝到。
 IMPORTS["h2 (httpx[http2] 的重點)"] = "h2"
