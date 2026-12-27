@@ -43,6 +43,19 @@ final class SetupWizardTests: XCTestCase {
         .init(installed: installed, loggedIn: loggedIn, account: account)
     }
 
+    /// 「我只要檔案和終端機」按過之後的同一組輸入。
+    private func planOptedOut(bridgeState: BridgeEnvironmentState?,
+                              probe: BridgeEnvironmentProbe? = nil,
+                              agents: AgentAuthSnapshot?,
+                              reach: ReachabilityReport? = nil) -> SetupWizardPlan {
+        SetupWizardPlanner.plan(bridgeState: bridgeState,
+                                probe: probe ?? healthyProbe,
+                                layout: layout,
+                                agents: agents,
+                                reach: reach ?? lanOnly,
+                                allowsNoAgent: true)
+    }
+
     // MARK: - 硬規則:QR 擋放
 
     func testBothAgentsLoggedOutBlocksQR() {
@@ -58,7 +71,118 @@ final class SetupWizardTests: XCTestCase {
             XCTAssertEqual(row?.action, .loginAgent(step == .claude ? .claude : .codex))
         }
         XCTAssertEqual(p.row(.qr)?.status, .blocked)
-        XCTAssertNil(p.row(.qr)?.action, "擋住時不准出現「拿手機掃」的鈕")
+        // 擋住時不准出現「拿手機掃」的鈕 —— 但一定要有一條出路可按。
+        // 2026-12-27 之前這裡是 XCTAssertNil:紅燈那一列完全沒有東西可按,
+        // 不需要 AI 引擎的使用者(只想用檔案/終端機)在這裡是死路。
+        XCTAssertNotEqual(p.row(.qr)?.action, .openQR)
+        XCTAssertEqual(p.row(.qr)?.action, .continueWithoutAgent)
+    }
+
+    // MARK: - Gemini 也算一個引擎(2026-12-27)
+
+    /// bridge 從 2026-11-03 就回報 gemini,桌面端一直沒讀 —— 只登入 Gemini 的人
+    /// 會被判成「一個引擎都沒有」而被擋在門外。
+    func testGeminiAloneAllowsQR() {
+        let p = plan(bridgeState: .ready(.pocketLaunchAgent),
+                     agents: AgentAuthSnapshot(claude: agent(installed: false),
+                                               codex: agent(installed: false),
+                                               gemini: agent(installed: true, loggedIn: true)))
+        XCTAssertEqual(p.gate, .ready)
+        XCTAssertTrue(p.gate.allowsQR, "Gemini 登入好了就是有引擎可用")
+        XCTAssertEqual(p.row(.qr)?.action, .openQR)
+        // ④⑤ 會是黃燈,所以 ⑥ 要講出「是誰讓它綠的」,不然使用者以為自己漏做了什麼。
+        XCTAssertTrue(p.row(.qr)?.detail.contains("Gemini") == true,
+                      "放行的理由要寫出來:\(p.row(.qr)?.detail ?? "")")
+    }
+
+    func testUsableAgentNameNamesWhicheverIsUsable() {
+        let onlyGemini = AgentAuthSnapshot(claude: agent(installed: false),
+                                           codex: agent(installed: false),
+                                           gemini: agent(installed: true, loggedIn: true))
+        XCTAssertEqual(onlyGemini.usableAgentName, "Gemini")
+        let onlyCodex = AgentAuthSnapshot(claude: agent(installed: false),
+                                          codex: agent(installed: true, loggedIn: true))
+        XCTAssertEqual(onlyCodex.usableAgentName, "Codex")
+        let none = AgentAuthSnapshot(claude: agent(installed: false), codex: agent(installed: false))
+        XCTAssertNil(none.usableAgentName)
+    }
+
+    func testParseAgentAuthReadsGemini() throws {
+        let json = """
+        {"claude":{"installed":false,"logged_in":null,"account":null},
+         "codex":{"installed":false,"logged_in":null,"account":null},
+         "gemini":{"installed":true,"logged_in":true,"account":"owner@example.com"}}
+        """
+        let snap = try XCTUnwrap(AgentAuthSnapshot.parse(Data(json.utf8)))
+        XCTAssertTrue(snap.gemini.isUsable)
+        XCTAssertTrue(snap.hasUsableAgent)
+    }
+
+    /// 舊 bridge 沒有 gemini 這個鍵 —— 不能因此整個解析失敗,也不能被當成「可用」。
+    func testParseAgentAuthWithoutGeminiKeyStillWorks() throws {
+        let json = """
+        {"claude":{"installed":true,"logged_in":true,"account":null},
+         "codex":{"installed":false,"logged_in":null,"account":null}}
+        """
+        let snap = try XCTUnwrap(AgentAuthSnapshot.parse(Data(json.utf8)))
+        XCTAssertFalse(snap.gemini.installed)
+        XCTAssertFalse(snap.gemini.isUsable)
+        XCTAssertTrue(snap.hasUsableAgent, "claude 登入好了就該放行")
+        XCTAssertFalse(snap.isStillChecking, "缺鍵不等於還在查")
+    }
+
+    // MARK: - 逃生口:「我只要檔案和終端機」(2026-12-27)
+
+    /// Pocket 的第二條腿(Tailscale + 手機看家中電腦的檔案、內建 SSH 終端機)
+    /// 一個 AI 引擎都不用。要這種使用者先去裝 Claude Code 才能配對,是把人擋在門外。
+    func testOptInLetsSomeoneWithNoAgentPairAnyway() {
+        let agents = AgentAuthSnapshot(claude: agent(installed: false),
+                                       codex: agent(installed: false))
+        XCTAssertEqual(plan(bridgeState: .ready(.pocketLaunchAgent), agents: agents).gate,
+                       .noUsableAgent, "沒按逃生口之前照舊擋")
+
+        let p = planOptedOut(bridgeState: .ready(.pocketLaunchAgent), agents: agents)
+        XCTAssertEqual(p.gate, .readyWithoutAgent)
+        XCTAssertTrue(p.gate.allowsQR)
+        XCTAssertEqual(p.row(.qr)?.status, .ok)
+        XCTAssertEqual(p.row(.qr)?.action, .openQR)
+        // 誠實:要講明手機上的 AI 分頁會是空的,不能假裝一切正常。
+        XCTAssertTrue(p.row(.qr)?.detail.contains("空的") == true,
+                      "要先講清楚代價:\(p.row(.qr)?.detail ?? "")")
+    }
+
+    /// 逃生口只繞過「引擎」,不繞過 bridge —— 沒有 bridge 手機連不上任何東西。
+    func testOptInDoesNotBypassTheBridge() {
+        let p = planOptedOut(bridgeState: .installedNotRunning,
+                             probe: BridgeEnvironmentProbe(pythonPath: "/p"),
+                             agents: AgentAuthSnapshot(claude: agent(installed: false),
+                                                       codex: agent(installed: false)))
+        XCTAssertEqual(p.gate, .waitingBridge)
+        XCTAssertFalse(p.gate.allowsQR, "bridge 是硬需求,「我只要檔案」也跳不過去")
+    }
+
+    /// 也不繞過「還在查」—— 還沒問到答案就放行,等於放棄判斷。
+    func testOptInDoesNotBypassStillChecking() {
+        let p = planOptedOut(bridgeState: .ready(.pocketLaunchAgent),
+                             agents: AgentAuthSnapshot(claude: agent(installed: true, loggedIn: nil),
+                                                       codex: agent(installed: false)))
+        XCTAssertEqual(p.gate, .checkingAgents)
+        XCTAssertFalse(p.gate.allowsQR)
+    }
+
+    /// 真的有引擎時,逃生口不該改變任何事(判決仍是 .ready,不是 .readyWithoutAgent)。
+    func testOptInIsIrrelevantOnceAnAgentIsUsable() {
+        let p = planOptedOut(bridgeState: .ready(.pocketLaunchAgent),
+                             agents: AgentAuthSnapshot(claude: agent(installed: true, loggedIn: true),
+                                                       codex: agent(installed: false)))
+        XCTAssertEqual(p.gate, .ready)
+    }
+
+    /// 紅燈那一列的文案要**同時**給兩條路:去登入引擎、或走逃生口。
+    func testBlockedQRMessageOffersBothWaysOut() {
+        let msg = QRGate.noUsableAgent.message
+        XCTAssertTrue(msg.contains("Claude Code"), "要講得出怎麼補齊引擎")
+        XCTAssertTrue(msg.contains("我只要檔案和終端機"), "要講得出逃生口在哪:\(msg)")
     }
 
     func testBothAgentsMissingBlocksQRAndOffersInstall() {

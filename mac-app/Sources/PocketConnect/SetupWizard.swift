@@ -8,7 +8,15 @@ import SwiftUI
 // 掃 QR,結果使用者在 Claude Code / Codex 沒裝/沒登入的情況下配對「成功」,手機進
 // 分頁卻是鎖頭或空白,而且他完全不知道為什麼。
 //
-// 硬規則(QR 的唯一放行條件):④ Claude Code 與 ⑤ Codex **至少一個「裝了且已登入」**。
+// 放行條件(2026-12-27 修正):④ Claude Code / ⑤ Codex / Gemini **至少一個「裝了且已登入」**,
+// 或者使用者自己按了「我只要檔案和終端機」。
+//
+// 原本這裡寫的是「④⑤ 至少一個」的硬規則,而且沒有逃生口。兩個問題:
+//   1. Gemini 漏算 —— bridge 的 /app/v1/agents/auth 從 2026-11-03 就回報 gemini,
+//      桌面端一直沒讀,只登入 Gemini 的人會被判定成「一個引擎都沒有」。
+//   2. 沒有逃生口 —— Pocket 的第二條腿(Tailscale + 手機看家中電腦的檔案、
+//      內建 SSH 終端機)一個 AI 引擎都不用。要這種使用者先去裝 Claude Code
+//      才能配對,等於把他擋在門外。
 // 判定全在 PocketConnectKit/SetupWizard.swift(純函式、有測試);這裡只負責
 //   • 去把資料撈回來(bridge 探測 / bridge 的 /app/v1/agents/auth / 本機網路位址)
 //   • 把每一列的動作真的做掉(安裝、啟動、登入、重測)
@@ -49,6 +57,16 @@ final class SetupWizardModel: ObservableObject {
     /// 每次 bridge 探測完的結果(選單那一行的文字靠它保持新鮮)。
     var onBridgeProbed: ((BridgeEnvironmentState) -> Void)?
     private var firstEvaluationDone = false
+
+    /// 第一次「有定論」算完了沒。登入鈕要靠它決定自己該不該是可按的 ——
+    /// 還在查的時候就讓人按,按下去只會被閘門擋回來(看起來像沒反應)。
+    var hasVerdict: Bool { firstEvaluationDone }
+
+    /// 使用者按過「我只要檔案和終端機」。記在 UserDefaults —— 這是一次性的決定,
+    /// 不該每次開 app 都重問一遍。
+    private static let noAgentOptInKey = "pocket.setup.allowsNoAgent"
+    private(set) var allowsNoAgent: Bool =
+        UserDefaults.standard.bool(forKey: SetupWizardModel.noAgentOptInKey)
 
     init(environment: BridgeEnvironmentModel,
          agentConnect: AgentConnectModel,
@@ -143,13 +161,16 @@ final class SetupWizardModel: ObservableObject {
                                        probe: bridgeProbe,
                                        layout: environment.bootstrap.layout,
                                        agents: agents,
-                                       reach: reach)
+                                       reach: reach,
+                                       allowsNoAgent: allowsNoAgent)
         if plan.gate.allowsQR, !wasOpen {
             stopAutoRefresh()
             onGateOpened?()
         }
         // .waitingBridge / .checkingAgents 都還在動,不算定論。
-        let settled = (plan.gate == .ready || plan.gate == .noUsableAgent)
+        let settled = (plan.gate == .ready
+                       || plan.gate == .readyWithoutAgent
+                       || plan.gate == .noUsableAgent)
         if settled, !firstEvaluationDone {
             firstEvaluationDone = true
             onFirstEvaluation?(plan.gate.allowsQR)
@@ -174,6 +195,12 @@ final class SetupWizardModel: ObservableObject {
             refresh()
         case .openQR:
             onRequestQR?()
+        case .continueWithoutAgent:
+            // 記下來並立刻重算 —— 重算會讓閘門變 .readyWithoutAgent,
+            // 進而觸發 onGateOpened,使用者按完就看到 QR,不必再按一次。
+            allowsNoAgent = true
+            UserDefaults.standard.set(true, forKey: SetupWizardModel.noAgentOptInKey)
+            rebuild()
         }
     }
 
@@ -443,11 +470,18 @@ struct SetupWizardView: View {
     private func controls(_ row: SetupWizardRow) -> some View {
         HStack(spacing: 6) {
             if let action = row.action {
-                Button(action.title) { model.perform(action) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(row.step == .qr ? Brand.green : Brand.red)
-                    .controlSize(.small)
-                    .disabled(isBusy)
+                // ⑥ 紅燈時那顆是「逃生口」而不是「主要動作」—— 主要動作是上面
+                // ④⑤ 去登入引擎。逃生口做成次要樣式,不要跟它們搶。
+                if row.step == .qr, row.status == .blocked {
+                    Button(action.title) { model.perform(action) }
+                        .buttonStyle(.bordered).controlSize(.small).disabled(isBusy)
+                } else {
+                    Button(action.title) { model.perform(action) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(row.step == .qr ? Brand.green : Brand.red)
+                        .controlSize(.small)
+                        .disabled(isBusy)
+                }
             }
             if let help = row.helpURL, row.status != .ok {
                 Button(L10n.t("說明")) { model.openHelp(help) }

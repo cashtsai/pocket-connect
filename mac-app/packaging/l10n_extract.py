@@ -102,12 +102,21 @@ def esc(s):
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 def load(lang):
-    """讀既有譯文。只認 "key" = "value"; 這一種行。"""
+    """讀既有譯文。只認 "key" = "value"; 這一種行。
+
+    ⚠️ 讀回來一定要 **unescape**,而且要和 `esc()` 對稱。
+    由來(2026-12-27 實測):`esc()` 把 key 裡的真換行寫成 `\\n`,但這裡原本
+    照抄字面、沒有還原 —— 於是 `have` 的 key 是「反斜線 + n」,`wrapped` 的
+    key 是真換行,**永遠對不上**。後果是每跑一次 `--sync`,所有含換行的 key
+    都被當成新 key:13 條已經翻好的英文被改回中文並標上 `/* TODO translate */`,
+    而且沒有任何錯誤訊息(英文使用者只會看到中文,跟「還沒翻」長得一模一樣)。
+    """
     p = os.path.join(RES, f"{lang}.lproj/Localizable.strings")
     if not os.path.exists(p):
         return {}
     txt = io.open(p, encoding="utf-8").read()
-    return dict(re.findall(r'^"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)";', txt, re.M))
+    pairs = re.findall(r'^"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)";', txt, re.M)
+    return {unescape_swift(k): unescape_swift(v) for k, v in pairs}
 
 def validate(wrapped):
     """擋掉抽壞的 key。

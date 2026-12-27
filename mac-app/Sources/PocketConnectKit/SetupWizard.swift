@@ -42,10 +42,15 @@ public struct AgentAuthSnapshot: Equatable {
 
     public var claude: Agent
     public var codex: Agent
+    /// bridge 從 2026-11-03 起就會回報 `gemini` 這個鍵,但桌面端一直只讀
+    /// claude/codex 兩個,把它丟掉 —— 結果是**只用 Gemini 的使用者明明環境是好的,
+    /// 卻被擋在配對之外**(2026-12-27 機主回報「新電腦裝完登不進去」的成因之一)。
+    public var gemini: Agent
 
-    public init(claude: Agent, codex: Agent) {
+    public init(claude: Agent, codex: Agent, gemini: Agent = Agent(installed: false, loggedIn: false)) {
         self.claude = claude
         self.codex = codex
+        self.gemini = gemini
     }
 
     public func agent(_ cli: AgentCLI) -> Agent {
@@ -55,10 +60,20 @@ public struct AgentAuthSnapshot: Equatable {
         }
     }
 
-    /// 至少一個引擎可用 —— QR 放行的唯一條件。
-    public var hasUsableAgent: Bool { claude.isUsable || codex.isUsable }
+    /// 至少一個引擎可用。**Gemini 算數** —— 清單上沒有它自己的一列
+    /// (那會動到 ①～⑥ 的編號),但它一樣能把閘門打開。
+    public var hasUsableAgent: Bool { claude.isUsable || codex.isUsable || gemini.isUsable }
     /// 沒有任何可用引擎,但還有人在查 → 要顯示「檢查中」而不是紅燈。
-    public var isStillChecking: Bool { !hasUsableAgent && (claude.isChecking || codex.isChecking) }
+    public var isStillChecking: Bool {
+        !hasUsableAgent && (claude.isChecking || codex.isChecking || gemini.isChecking)
+    }
+    /// 把閘門打開的那個引擎叫什麼(拿來寫在 ⑥ 那列上,讓使用者知道為什麼綠了)。
+    public var usableAgentName: String? {
+        if claude.isUsable { return "Claude Code" }
+        if codex.isUsable { return "Codex" }
+        if gemini.isUsable { return "Gemini" }
+        return nil
+    }
 
     /// 解析 bridge 的 JSON。少欄位一律當「沒有」,不猜。
     public static func parse(_ data: Data) -> AgentAuthSnapshot? {
@@ -72,7 +87,10 @@ public struct AgentAuthSnapshot: Equatable {
                          account: account)
         }
         guard root["claude"] != nil || root["codex"] != nil else { return nil }
-        return AgentAuthSnapshot(claude: agent("claude"), codex: agent("codex"))
+        // `gemini` 是 2026-11-03 才加的鍵 —— 舊 bridge 沒有這個欄位,
+        // 走上面 `agent()` 的「少欄位一律當沒有」,不會誤判成可用。
+        return AgentAuthSnapshot(claude: agent("claude"), codex: agent("codex"),
+                                 gemini: agent("gemini"))
     }
 }
 
@@ -197,6 +215,8 @@ public enum SetupWizardAction: Equatable {
     case installBridge
     case startBridge
     case pasteToken
+    /// 「我只要檔案和終端機」—— 明說放棄 AI 引擎,直接往下走。
+    case continueWithoutAgent
     case installAgent(AgentCLI)
     case loginAgent(AgentCLI)
     case recheck
@@ -207,6 +227,7 @@ public enum SetupWizardAction: Equatable {
         case .installBridge: return L10n.t("一鍵安裝並啟動")
         case .startBridge: return L10n.t("啟動 Bridge")
         case .pasteToken: return L10n.t("打開連線設定")
+        case .continueWithoutAgent: return L10n.t("我只要檔案和終端機")
         case .installAgent(let cli): return L10n.t("自動安裝 \(cli.displayName)")
         case .loginAgent(let cli): return L10n.t("登入 \(cli.displayName)")
         case .recheck: return L10n.t("重新檢查")
@@ -247,8 +268,16 @@ public enum QRGate: Equatable {
     case checkingAgents
     /// ④⑤ 都不是「裝了且已登入」—— 這時放人掃 QR 就是給他一個空殼。
     case noUsableAgent
+    /// 使用者自己按了「我只要檔案和終端機」—— 明知沒有 AI 引擎,照樣放行。
+    ///
+    /// 2026-12-27 加。原本的硬規則是「④⑤ 至少一個裝了且登入」,立意是對的
+    /// (沒引擎的 QR 掃上去是空殼),但它把**根本不需要 AI 引擎的那半個產品**
+    /// 也一起擋死了:Tailscale + 手機看家中電腦的檔案、內建 SSH 終端機,
+    /// 這些一個引擎都不用。要一個只想用手機看家裡 PDF 的人先去裝 Claude Code,
+    /// 是把人擋在門外。
+    case readyWithoutAgent
 
-    public var allowsQR: Bool { self == .ready }
+    public var allowsQR: Bool { self == .ready || self == .readyWithoutAgent }
 
     /// 擋住時給使用者看的一句話(現在去做什麼)。
     public var message: String {
@@ -260,7 +289,9 @@ public enum QRGate: Equatable {
         case .checkingAgents:
             return L10n.t("正在確認你的 AI 引擎有沒有登入,幾秒就好。")
         case .noUsableAgent:
-            return L10n.t("還差一個登入好的 AI 引擎。現在掃上去,手機那頭會是空的 —— 先把上面 Claude Code 或 Codex 其中一個登入完成。")
+            return L10n.t("還差一個登入好的 AI 引擎。現在掃上去,手機上的 AI 分頁會是空的 —— 把上面 Claude Code 或 Codex 其中一個登入完成就好。只想用手機看這台電腦的檔案和終端機的話,按下面那顆「我只要檔案和終端機」也可以直接往下走。")
+        case .readyWithoutAgent:
+            return L10n.t("沒有 AI 引擎也可以用 —— 檔案、終端機、傳檔都照常。手機上的 Claude Code 與 Codex 分頁會是空的,之後登入任何一個引擎就會自己出現。")
         }
     }
 }
@@ -288,11 +319,15 @@ public enum SetupWizardPlanner {
     /// - Parameters:
     ///   - bridgeState: nil = 第一次探測還沒回來。
     ///   - agents: nil = 還沒問到 bridge(bridge 沒活、或請求還在路上)。
+    ///   - allowsNoAgent: 使用者按過「我只要檔案和終端機」。只在**①②③ 都過關、
+    ///     而且引擎狀態已經問到結果**之後才生效 —— bridge 本身仍然是硬需求,
+    ///     沒有 bridge 手機連不上任何東西,那不是「我只要檔案」能跳過的。
     public static func plan(bridgeState: BridgeEnvironmentState?,
                             probe: BridgeEnvironmentProbe,
                             layout: BridgeInstallLayout,
                             agents: AgentAuthSnapshot?,
-                            reach: ReachabilityReport) -> SetupWizardPlan {
+                            reach: ReachabilityReport,
+                            allowsNoAgent: Bool = false) -> SetupWizardPlan {
         var rows: [SetupWizardRow] = []
         rows.append(pythonRow(probe))
         rows.append(bridgeRow(bridgeState, layout: layout))
@@ -317,16 +352,23 @@ public enum SetupWizardPlanner {
             return SetupWizardPlan(rows: rows, gate: .checkingAgents)
         }
 
-        let gate: QRGate = agents.hasUsableAgent
-            ? .ready
-            : (agents.isStillChecking ? .checkingAgents : .noUsableAgent)
+        let gate: QRGate
+        if agents.hasUsableAgent {
+            gate = .ready
+        } else if agents.isStillChecking {
+            gate = .checkingAgents
+        } else if allowsNoAgent {
+            gate = .readyWithoutAgent
+        } else {
+            gate = .noUsableAgent
+        }
 
         // 只要已經有一個引擎可用,另一個沒裝/沒登入就只是黃燈(少一個選擇,不是壞掉);
         // 兩個都不可用時,兩列都是紅燈 —— 因為那時候**每一列都是解法**,都要給按鈕。
         let blocking = (gate == .noUsableAgent)
         rows.append(agentRow(.claude, agents.claude, blocking: blocking))
         rows.append(agentRow(.codex, agents.codex, blocking: blocking))
-        rows.append(qrRow(gate))
+        rows.append(qrRow(gate, engineName: agents.usableAgentName))
         return SetupWizardPlan(rows: rows, gate: gate)
     }
 
@@ -493,16 +535,24 @@ public enum SetupWizardPlanner {
 
     // MARK: ⑥ QR
 
-    private static func qrRow(_ gate: QRGate) -> SetupWizardRow {
+    private static func qrRow(_ gate: QRGate, engineName: String? = nil) -> SetupWizardRow {
         switch gate {
         case .ready:
-            return SetupWizardRow(step: .qr, status: .ok,
-                                  detail: L10n.t("一切就緒。按右邊,拿手機掃一下就完成。"),
-                                  action: .openQR)
+            // 哪個引擎讓它綠的要講出來 —— 只用 Gemini 的人會看到 ④⑤ 是黃的,
+            // 不講的話他會以為自己漏做了什麼。
+            let detail = engineName.map {
+                L10n.t("一切就緒(偵測到 \($0))。按右邊,拿手機掃一下就完成。")
+            } ?? L10n.t("一切就緒。按右邊,拿手機掃一下就完成。")
+            return SetupWizardRow(step: .qr, status: .ok, detail: detail, action: .openQR)
+        case .readyWithoutAgent:
+            return SetupWizardRow(step: .qr, status: .ok, detail: gate.message, action: .openQR)
         case .waitingBridge, .checkingAgents:
             return SetupWizardRow(step: .qr, status: .pending, detail: gate.message)
         case .noUsableAgent:
-            return SetupWizardRow(step: .qr, status: .blocked, detail: gate.message)
+            // 紅燈這一列要給得出下一步。這裡的下一步**不是**「去裝引擎」
+            // (那是 ④⑤ 兩列自己的按鈕),而是「我不需要引擎」這條出路。
+            return SetupWizardRow(step: .qr, status: .blocked, detail: gate.message,
+                                  action: .continueWithoutAgent)
         }
     }
 }
